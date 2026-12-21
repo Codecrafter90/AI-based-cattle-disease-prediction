@@ -1,0 +1,1 @@
+"""CattleCare AI application modules."""
