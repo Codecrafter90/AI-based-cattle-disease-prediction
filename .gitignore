@@ -8,6 +8,7 @@ database/*.db
 database/*.db-*
 model/*.keras
 model/*.h5
+model/*.joblib
 model/*.json
 model/*.png
 model/*.csv

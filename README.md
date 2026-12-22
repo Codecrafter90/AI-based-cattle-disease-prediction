@@ -23,6 +23,8 @@ until you supply a correctly labelled dataset and train the model.
   clear-history confirmation. Uploaded image bytes are stored locally too.
 - Actual-history analytics, test metrics, English/Kannada/Hindi UI strings and
   browser speech output where a matching voice is installed.
+- Lumpy Skin Disease screening guidance with vet-directed supportive-care
+  information and opt-in nearby veterinary office search.
 - Responsive green-and-white theme and general disease-awareness information.
 
 ## Requirements
@@ -111,6 +113,34 @@ Metrics are not available before training and testing. A test set that is very
 small or not independent can give misleading results. The model confidence is
 not a calibrated probability of disease and should not be used to make
 treatment decisions.
+
+## Train a separate model from tabular CSV data
+
+The image model above requires cattle photos. A CSV containing environmental
+and location variables with a `lumpy` target can instead train a separate
+tabular association model; it does not analyze photos or diagnose an
+individual animal. For the supplied dataset, run this from the project root:
+
+```powershell
+python -m src.train_tabular_model --csv "C:\Users\mpbip\Downloads\7pyhbzb2n9-1\Lumpy skin disease data.csv"
+```
+
+The script removes exact duplicate rows, excludes `region`, `country` and
+`reportingDate` because their missing-value pattern reveals the target in this
+CSV, and evaluates on geographically held-out coordinate blocks. It writes
+`model/lumpy_risk_model.joblib`, `model/tabular_evaluation.json` and
+`model/tabular_metadata.json`. These outputs are for a separate tabular model;
+the **CSV Risk Prediction** page can score CSV rows that contain the required
+model feature columns. The **Disease Prediction** photo page continues to
+require the trained Keras photo model. The tabular score is not a diagnosis.
+
+When a prediction suggests Lumpy Skin Disease, the app provides conservative
+isolation and care guidance and can search OpenStreetMap listings for nearby
+veterinary offices. The user must enter a town, district or postal code; that
+location is sent to OpenStreetMap's Nominatim and Overpass services only after
+the user requests a search. Listings and phone numbers may be incomplete or
+outdated, so call to verify. The app does not diagnose disease or prescribe
+medicines or doses; treatment decisions belong to a veterinarian.
 
 ## Run the application
 

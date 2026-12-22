@@ -23,12 +23,23 @@ from src.database import (
 )
 from src.predict import DEFAULT_METADATA_PATH, DEFAULT_MODEL_PATH, load_model_bundle, predict_image
 from src.translations import TRANSLATIONS, translate
+from src.tabular_prediction import (
+    DEFAULT_TABULAR_METADATA_PATH,
+    DEFAULT_TABULAR_MODEL_PATH,
+    load_tabular_model_bundle,
+    score_tabular_frame,
+)
+from src.veterinary import (
+    LocationNotFoundError,
+    VeterinaryDirectoryError,
+    find_veterinary_offices,
+)
 
 ROOT = Path(__file__).resolve().parent
 CSS_PATH = ROOT / "styles" / "custom.css"
 NAVIGATION = (
-    "Dashboard", "Disease Prediction", "Prediction History", "Disease Information",
-    "Analytics", "About Project", "Settings",
+    "Dashboard", "Disease Prediction", "CSV Risk Prediction", "Prediction History",
+    "Disease Information", "Analytics", "About Project", "Settings",
 )
 CLASS_LABELS = {"Healthy": "Healthy", "Lumpy_Skin_Disease": "Lumpy Skin Disease"}
 LANGUAGE_CODES = {"English": "en-US", "ಕನ್ನಡ": "kn-IN", "हिन्दी": "hi-IN"}
@@ -76,6 +87,17 @@ def model_details():
 def cached_model(model_path, model_modified):
     del model_modified
     return load_model_bundle(model_path)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_veterinary_offices(location):
+    return find_veterinary_offices(location)
+
+
+@st.cache_resource(show_spinner=False)
+def cached_tabular_model(model_path, model_modified, metadata_path, metadata_modified):
+    del model_modified, metadata_modified
+    return load_tabular_model_bundle(model_path, metadata_path)
 
 
 def voice_button(message, language, key):
@@ -227,8 +249,11 @@ def prediction_page(language):
                     "image_digest": image_digest,
                 }
                 st.success("Analysis complete. Please review the guidance below.")
-            except (FileNotFoundError, ValueError, OSError) as exc:
-                st.error(f"{t('no_model') if not DEFAULT_MODEL_PATH.exists() else 'Prediction could not be completed.'} {exc}")
+            except FileNotFoundError:
+                st.error(t("no_model"))
+                st.info(t("csv_model_separate_notice"))
+            except (ValueError, OSError) as exc:
+                st.error(f"Prediction could not be completed. {exc}")
             except Exception as exc:
                 st.error(f"Prediction failed: {exc}")
     result = st.session_state.get("last_prediction")
@@ -248,6 +273,129 @@ def prediction_page(language):
         st.caption(t("preliminary"))
         speak_text = f"{label}. {result_message(result['label'], language)}"
         voice_button(speak_text, language, f"voice_{result['record_id']}")
+        if result["label"] == "Lumpy_Skin_Disease":
+            st.markdown(f"### {t('lsd_action_heading')}")
+            st.warning(t("lsd_action_guidance"))
+            st.info(t("lsd_care_guidance"))
+            st.markdown(f"### {t('nearby_vets')}")
+            location = st.text_input(
+                t("location_hint"),
+                key=f"vet_location_{result['record_id']}",
+                help=t("vet_lookup_disclosure"),
+            )
+            st.caption(t("vet_lookup_disclosure"))
+            if st.button(t("search_vets"), key=f"search_vets_{result['record_id']}"):
+                try:
+                    directory = cached_veterinary_offices(location)
+                    st.session_state["nearby_vets"] = {
+                        "location": location.strip(),
+                        "area": directory["area"],
+                        "offices": directory["offices"],
+                    }
+                except LocationNotFoundError:
+                    st.session_state.pop("nearby_vets", None)
+                    st.warning(t("location_not_found"))
+                except ValueError as exc:
+                    st.session_state.pop("nearby_vets", None)
+                    st.warning(str(exc))
+                except VeterinaryDirectoryError as exc:
+                    st.session_state.pop("nearby_vets", None)
+                    st.error(f"{t('vet_lookup_error')} {exc}")
+
+            nearby_vets = st.session_state.get("nearby_vets")
+            if nearby_vets and nearby_vets["location"] == location.strip():
+                st.caption(f"{t('search_centered_on')}: {html.escape(nearby_vets['area'])}")
+                if not nearby_vets["offices"]:
+                    st.info(t("no_vets_found"))
+                for office in nearby_vets["offices"]:
+                    with st.container(border=True):
+                        st.markdown(f"**{html.escape(office['name'])}**")
+                        st.write(office["address"])
+                        st.caption(f"{office['distance_km']:.1f} km")
+                        if office["phone"]:
+                            phone = str(office["phone"])
+                            st.write(f"{t('vet_phone')}: {phone}")
+                            st.link_button(
+                                t("call_vet"), f"tel:{quote(phone, safe='+')}"
+                            )
+                        else:
+                            st.caption(t("vet_phone_not_listed"))
+                        st.link_button(t("view_map"), office["map_url"])
+
+
+def csv_risk_prediction_page():
+    st.title(f"📄 {t('CSV Risk Prediction')}")
+    st.write(t("csv_risk_intro"))
+    st.warning(t("csv_risk_disclaimer"))
+
+    if not DEFAULT_TABULAR_MODEL_PATH.is_file() or not DEFAULT_TABULAR_METADATA_PATH.is_file():
+        st.error(t("csv_risk_model_missing"))
+        st.code(
+            "python -m src.train_tabular_model --csv "
+            '"C:\\Users\\mpbip\\Downloads\\7pyhbzb2n9-1\\Lumpy skin disease data.csv"',
+            language="powershell",
+        )
+        return
+
+    try:
+        model, metadata = cached_tabular_model(
+            str(DEFAULT_TABULAR_MODEL_PATH),
+            DEFAULT_TABULAR_MODEL_PATH.stat().st_mtime_ns,
+            str(DEFAULT_TABULAR_METADATA_PATH),
+            DEFAULT_TABULAR_METADATA_PATH.stat().st_mtime_ns,
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        st.error(f"{t('csv_risk_model_error')} {exc}")
+        return
+
+    st.caption(t("csv_risk_required"))
+    st.code(", ".join(metadata["feature_columns"]))
+    st.caption(f"{t('csv_risk_ignored')}: {', '.join(metadata['excluded_columns'])}")
+    uploaded = st.file_uploader(
+        t("csv_risk_upload"), type=["csv"], key="csv_risk_upload"
+    )
+    if uploaded is None:
+        return
+
+    raw_csv = uploaded.getvalue()
+    upload_digest = hashlib.sha256(raw_csv).hexdigest()
+    if st.button(t("csv_risk_score"), type="primary", key="score_risk_csv"):
+        try:
+            input_frame = pd.read_csv(BytesIO(raw_csv), low_memory=False)
+            scored_frame = score_tabular_frame(input_frame, model, metadata)
+            st.session_state["last_tabular_prediction"] = {
+                "digest": upload_digest,
+                "frame": scored_frame,
+            }
+        except (
+            pd.errors.EmptyDataError,
+            pd.errors.ParserError,
+            UnicodeDecodeError,
+            ValueError,
+        ) as exc:
+            st.session_state.pop("last_tabular_prediction", None)
+            st.error(f"{t('csv_risk_input_error')} {exc}")
+
+    prediction = st.session_state.get("last_tabular_prediction")
+    if prediction and prediction["digest"] == upload_digest:
+        scored_frame = prediction["frame"]
+        lumpy_count = int(
+            scored_frame["model_predicted_lumpy_label"].eq("Lumpy label").sum()
+        )
+        total_rows = len(scored_frame)
+        metric_columns = st.columns(2)
+        with metric_columns[0]:
+            metric_card("📄", t("csv_rows_scored"), total_rows)
+        with metric_columns[1]:
+            metric_card("🟠", t("csv_lumpy_label_count"), lumpy_count)
+        st.caption(t("csv_risk_score_note"))
+        st.dataframe(scored_frame, use_container_width=True, height=440)
+        st.download_button(
+            t("csv_risk_download"),
+            data=scored_frame.to_csv(index=False).encode("utf-8-sig"),
+            file_name="lumpy-risk-scored.csv",
+            mime="text/csv",
+        )
 
 
 def history_page(language):
@@ -511,6 +659,7 @@ def main():
             format_func=lambda item: {
                 "Dashboard": "⌂  " + t(item),
                 "Disease Prediction": "⌕  " + t(item),
+                "CSV Risk Prediction": "▦  " + t(item),
                 "Prediction History": "▤  " + t(item),
                 "Disease Information": "✚  " + t(item),
                 "Analytics": "▥  " + t(item),
@@ -528,6 +677,8 @@ def main():
         dashboard(language)
     elif page == "Disease Prediction":
         prediction_page(language)
+    elif page == "CSV Risk Prediction":
+        csv_risk_prediction_page()
     elif page == "Prediction History":
         history_page(language)
     elif page == "Disease Information":
